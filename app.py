@@ -9,7 +9,7 @@ from pypdf import PdfReader, PdfWriter
 
 
 # =========================================================
-# CONFIGURAÇÃO DA PÁGINA
+# CONFIGURAÇÕES
 # =========================================================
 
 st.set_page_config(
@@ -20,20 +20,22 @@ st.set_page_config(
 
 st.title("📄 Separador de Comprovantes")
 st.write(
-    "Envie um PDF para separar automaticamente as páginas "
-    "que contêm comprovantes bancários."
+    "Envie um ou vários PDFs para identificar e separar "
+    "comprovantes bancários automaticamente."
 )
 
 
 # =========================================================
-# NORMALIZAÇÃO DO TEXTO
+# NORMALIZAÇÃO DE TEXTO
 # =========================================================
 
 def normalizar_texto(texto):
+
     if not texto:
         return ""
 
     texto = unicodedata.normalize("NFD", texto)
+
     texto = "".join(
         caractere
         for caractere in texto
@@ -47,10 +49,11 @@ def normalizar_texto(texto):
 
 
 # =========================================================
-# REGRAS DE IDENTIFICAÇÃO
+# PADRÕES DE IDENTIFICAÇÃO
 # =========================================================
 
 PADROES_COMPROVANTES = {
+
     "PIX": [
         r"\bCOMPROVANTE\s+DE\s+PIX\b",
         r"\bCOMPROVANTE\s+PIX\b",
@@ -97,13 +100,16 @@ PADROES_COMPROVANTES = {
 
 
 def identificar_comprovante(texto):
+
     texto = normalizar_texto(texto)
 
     if not texto:
         return None
 
     for categoria, padroes in PADROES_COMPROVANTES.items():
+
         for padrao in padroes:
+
             if re.search(padrao, texto):
                 return categoria
 
@@ -111,18 +117,13 @@ def identificar_comprovante(texto):
 
 
 # =========================================================
-# OCR OPCIONAL
+# OCR
 # =========================================================
 
 def extrair_texto_ocr(pdf_bytes, numero_pagina):
-    """
-    Executa OCR em uma página do PDF.
-    Requer:
-        pip install pymupdf pillow pytesseract
-    E o programa Tesseract OCR instalado no sistema.
-    """
 
     try:
+
         import fitz
         import pytesseract
         from PIL import Image
@@ -153,50 +154,48 @@ def extrair_texto_ocr(pdf_bytes, numero_pagina):
         return texto, None
 
     except ImportError:
+
         return "", (
             "Bibliotecas de OCR não instaladas. "
             "Instale pymupdf, pillow e pytesseract."
         )
 
     except Exception as erro:
+
         return "", str(erro)
 
 
 # =========================================================
-# PROCESSAMENTO DO PDF
+# PROCESSAMENTO DE UM PDF
 # =========================================================
 
 def processar_pdf(arquivo, usar_ocr=False):
 
     pdf_bytes = arquivo.getvalue()
 
-    leitor = PdfReader(io.BytesIO(pdf_bytes))
+    leitor = PdfReader(
+        io.BytesIO(pdf_bytes)
+    )
 
     escritor_comprovantes = PdfWriter()
     escritor_sem_comprovantes = PdfWriter()
 
     comprovantes = []
     sem_comprovantes = []
-
     diagnosticos = []
 
     total_paginas = len(leitor.pages)
-
-    barra_progresso = st.progress(0)
-    status = st.empty()
 
     for indice, pagina in enumerate(leitor.pages):
 
         numero_pagina = indice + 1
 
-        status.write(
-            f"Analisando página {numero_pagina} de {total_paginas}..."
-        )
-
         try:
+
             texto = pagina.extract_text() or ""
 
         except Exception as erro:
+
             texto = ""
 
             diagnosticos.append({
@@ -207,7 +206,7 @@ def processar_pdf(arquivo, usar_ocr=False):
 
         categoria = identificar_comprovante(texto)
 
-        # Se não encontrou texto reconhecível, tenta OCR
+        # Tenta OCR quando a página não foi identificada
         if not categoria and usar_ocr:
 
             texto_ocr, erro_ocr = extrair_texto_ocr(
@@ -216,11 +215,13 @@ def processar_pdf(arquivo, usar_ocr=False):
             )
 
             if texto_ocr:
+
                 categoria = identificar_comprovante(
                     texto_ocr
                 )
 
-            elif erro_ocr:
+            if erro_ocr:
+
                 diagnosticos.append({
                     "Página": numero_pagina,
                     "Resultado": "OCR não executado",
@@ -249,204 +250,370 @@ def processar_pdf(arquivo, usar_ocr=False):
                 )
             })
 
-        barra_progresso.progress(
-            (indice + 1) / total_paginas
-        )
-
-    status.success("Análise concluída!")
-
-    # Criar PDFs em memória
+    # Gerar PDF dos comprovantes
     pdf_comprovantes = io.BytesIO()
-    pdf_sem_comprovantes = io.BytesIO()
 
     if comprovantes:
-        escritor_comprovantes.write(pdf_comprovantes)
+
+        escritor_comprovantes.write(
+            pdf_comprovantes
+        )
+
+    # Gerar PDF das páginas sem comprovantes
+    pdf_sem_comprovantes = io.BytesIO()
 
     if sem_comprovantes:
-        escritor_sem_comprovantes.write(pdf_sem_comprovantes)
 
-    pdf_comprovantes.seek(0)
-    pdf_sem_comprovantes.seek(0)
-
-    # Criar ZIP
-    arquivo_zip = io.BytesIO()
-
-    with zipfile.ZipFile(
-        arquivo_zip,
-        "w",
-        zipfile.ZIP_DEFLATED
-    ) as zipf:
-
-        if comprovantes:
-            zipf.writestr(
-                "COMPROVANTES/comprovantes.pdf",
-                pdf_comprovantes.getvalue()
-            )
-
-        if sem_comprovantes:
-            zipf.writestr(
-                "SEM_COMPROVANTES/sem_comprovantes.pdf",
-                pdf_sem_comprovantes.getvalue()
-            )
-
-    arquivo_zip.seek(0)
+        escritor_sem_comprovantes.write(
+            pdf_sem_comprovantes
+        )
 
     return {
+
         "total": total_paginas,
+
         "comprovantes": comprovantes,
+
         "sem_comprovantes": sem_comprovantes,
+
         "diagnosticos": diagnosticos,
+
         "pdf_comprovantes": pdf_comprovantes.getvalue(),
-        "pdf_sem_comprovantes": pdf_sem_comprovantes.getvalue(),
-        "zip": arquivo_zip.getvalue()
+
+        "pdf_sem_comprovantes": pdf_sem_comprovantes.getvalue()
     }
 
 
 # =========================================================
-# INTERFACE
+# FUNÇÃO PARA NOMEAR ARQUIVOS
 # =========================================================
 
-arquivo = st.file_uploader(
-    "Selecione o arquivo PDF",
-    type=["pdf"]
+def limpar_nome_arquivo(nome):
+
+    nome = nome.rsplit(".", 1)[0]
+
+    nome = unicodedata.normalize("NFD", nome)
+
+    nome = "".join(
+        caractere
+        for caractere in nome
+        if unicodedata.category(caractere) != "Mn"
+    )
+
+    nome = re.sub(
+        r"[^A-Za-z0-9_-]",
+        "_",
+        nome
+    )
+
+    return nome.strip("_") or "arquivo"
+
+
+# =========================================================
+# INTERFACE PRINCIPAL
+# =========================================================
+
+st.subheader("Seleção dos arquivos")
+
+arquivos = st.file_uploader(
+    "Selecione um ou vários arquivos PDF",
+    type=["pdf"],
+    accept_multiple_files=True
 )
 
 usar_ocr = st.checkbox(
-    "Ativar OCR para tentar identificar comprovantes digitalizados",
+    "Ativar OCR para PDFs digitalizados",
     value=False,
     help=(
-        "Use esta opção quando o PDF for composto por imagens "
-        "ou quando não houver texto extraível."
+        "Tenta reconhecer textos em páginas que não foram "
+        "identificadas pela extração convencional."
     )
 )
 
-
-if arquivo:
+if usar_ocr:
 
     st.info(
-        f"Arquivo selecionado: {arquivo.name}"
+        "O OCR requer Tesseract instalado no computador, "
+        "com o idioma português disponível, além das "
+        "bibliotecas Python correspondentes."
+    )
+
+
+# =========================================================
+# EXECUÇÃO
+# =========================================================
+
+if arquivos:
+
+    st.info(
+        f"{len(arquivos)} arquivo(s) selecionado(s)."
     )
 
     if st.button(
-        "🔍 Separar comprovantes",
+        "🔍 SEPARAR COMPROVANTES",
         type="primary",
         use_container_width=True
     ):
 
+        zip_final = io.BytesIO()
+
+        total_paginas = 0
+        total_comprovantes = 0
+        total_sem = 0
+
+        resumo = []
+        detalhes = []
+
+        erros_arquivos = []
+
+        progresso = st.progress(0)
+        status = st.empty()
+
         try:
 
-            with st.spinner("Processando arquivo..."):
+            with zipfile.ZipFile(
+                zip_final,
+                "w",
+                zipfile.ZIP_DEFLATED
+            ) as zipf:
 
-                resultado = processar_pdf(
-                    arquivo,
-                    usar_ocr
-                )
+                nomes_utilizados = set()
 
-            st.success("PDF processado com sucesso!")
+                for indice, arquivo in enumerate(arquivos):
 
-            # Estatísticas
-            total = resultado["total"]
-            total_comprovantes = len(
-                resultado["comprovantes"]
+                    status.write(
+                        f"Processando arquivo {indice + 1} "
+                        f"de {len(arquivos)}: {arquivo.name}"
+                    )
+
+                    try:
+
+                        resultado = processar_pdf(
+                            arquivo,
+                            usar_ocr
+                        )
+
+                        nome_base = limpar_nome_arquivo(
+                            arquivo.name
+                        )
+
+                        # Evita sobrescrever pastas com nomes iguais
+                        nome_pasta = nome_base
+                        contador = 2
+
+                        while nome_pasta.lower() in nomes_utilizados:
+
+                            nome_pasta = (
+                                f"{nome_base}_{contador}"
+                            )
+
+                            contador += 1
+
+                        nomes_utilizados.add(
+                            nome_pasta.lower()
+                        )
+
+                        # Pasta de comprovantes
+                        if resultado["comprovantes"]:
+
+                            zipf.writestr(
+                                f"{nome_pasta}/COMPROVANTES/comprovantes.pdf",
+                                resultado["pdf_comprovantes"]
+                            )
+
+                        # Pasta sem comprovantes
+                        if resultado["sem_comprovantes"]:
+
+                            zipf.writestr(
+                                f"{nome_pasta}/SEM_COMPROVANTES/sem_comprovantes.pdf",
+                                resultado["pdf_sem_comprovantes"]
+                            )
+
+                        # Resumo do arquivo
+                        quantidade_comprovantes = len(
+                            resultado["comprovantes"]
+                        )
+
+                        quantidade_sem = len(
+                            resultado["sem_comprovantes"]
+                        )
+
+                        total_paginas += resultado["total"]
+
+                        total_comprovantes += quantidade_comprovantes
+
+                        total_sem += quantidade_sem
+
+                        resumo.append({
+
+                            "Arquivo": arquivo.name,
+
+                            "Páginas": resultado["total"],
+
+                            "Comprovantes": quantidade_comprovantes,
+
+                            "Sem comprovantes": quantidade_sem
+
+                        })
+
+                        for item in resultado["comprovantes"]:
+
+                            detalhes.append({
+
+                                "Arquivo": arquivo.name,
+
+                                "Página": item["Página"],
+
+                                "Categoria": item["Categoria"],
+
+                                "Resultado": "Comprovante identificado"
+
+                            })
+
+                        for item in resultado["sem_comprovantes"]:
+
+                            detalhes.append({
+
+                                "Arquivo": arquivo.name,
+
+                                "Página": item["Página"],
+
+                                "Categoria": "-",
+
+                                "Resultado": "Não identificado"
+
+                            })
+
+                        for item in resultado["diagnosticos"]:
+
+                            erros_arquivos.append({
+
+                                "Arquivo": arquivo.name,
+
+                                **item
+
+                            })
+
+                    except Exception as erro:
+
+                        erros_arquivos.append({
+
+                            "Arquivo": arquivo.name,
+
+                            "Página": "-",
+
+                            "Resultado": "Erro no processamento",
+
+                            "Detalhe": str(erro)
+
+                        })
+
+                    progresso.progress(
+                        (indice + 1) / len(arquivos)
+                    )
+
+            zip_final.seek(0)
+
+            status.success(
+                "Processamento concluído!"
             )
-            total_sem = len(
-                resultado["sem_comprovantes"]
-            )
 
-            col1, col2, col3 = st.columns(3)
+            # =================================================
+            # INDICADORES
+            # =================================================
+
+            st.divider()
+
+            st.subheader("📊 Resultado geral")
+
+            col1, col2, col3, col4 = st.columns(4)
 
             col1.metric(
-                "Total de páginas",
-                total
+                "Arquivos selecionados",
+                len(arquivos)
             )
 
             col2.metric(
-                "Comprovantes identificados",
-                total_comprovantes
+                "Total de páginas",
+                total_paginas
             )
 
             col3.metric(
-                "Sem comprovantes identificados",
+                "Comprovantes",
+                total_comprovantes
+            )
+
+            col4.metric(
+                "Não identificados",
                 total_sem
             )
 
+            # =================================================
+            # RESUMO POR ARQUIVO
+            # =================================================
+
             st.divider()
 
-            # Resultado dos comprovantes
-            st.subheader("✅ Comprovantes identificados")
+            st.subheader("📁 Resumo por arquivo")
 
-            if resultado["comprovantes"]:
+            if resumo:
 
                 st.dataframe(
-                    resultado["comprovantes"],
+                    resumo,
                     use_container_width=True,
                     hide_index=True
                 )
 
-                st.download_button(
-                    label="📥 Baixar PDF de comprovantes",
-                    data=resultado["pdf_comprovantes"],
-                    file_name="comprovantes.pdf",
-                    mime="application/pdf",
-                    use_container_width=True
-                )
-
-            else:
-
-                st.warning(
-                    "Nenhum comprovante foi identificado."
-                )
+            # =================================================
+            # DETALHAMENTO
+            # =================================================
 
             st.divider()
 
-            # Resultado das páginas não identificadas
-            st.subheader("📄 Páginas sem comprovantes identificados")
+            st.subheader("🔎 Detalhamento das páginas")
 
-            if resultado["sem_comprovantes"]:
+            if detalhes:
 
                 st.dataframe(
-                    resultado["sem_comprovantes"],
+                    detalhes,
                     use_container_width=True,
                     hide_index=True
                 )
 
-                st.download_button(
-                    label="📥 Baixar PDF sem comprovantes",
-                    data=resultado["pdf_sem_comprovantes"],
-                    file_name="sem_comprovantes.pdf",
-                    mime="application/pdf",
-                    use_container_width=True
-                )
+            # =================================================
+            # DIAGNÓSTICO
+            # =================================================
 
-            else:
+            if erros_arquivos:
 
-                st.success(
-                    "Todas as páginas foram identificadas como comprovantes."
-                )
-
-            st.divider()
-
-            # Diagnóstico
-            if resultado["diagnosticos"]:
+                st.divider()
 
                 with st.expander(
-                    "⚠️ Diagnóstico do processamento"
+                    "⚠️ Diagnóstico e erros"
                 ):
 
                     st.dataframe(
-                        resultado["diagnosticos"],
+                        erros_arquivos,
                         use_container_width=True,
                         hide_index=True
                     )
 
-            # Download geral
+            # =================================================
+            # DOWNLOAD
+            # =================================================
+
             st.divider()
 
-            st.subheader("📦 Download completo")
+            st.subheader("📦 Baixar arquivos separados")
+
+            st.write(
+                "O ZIP contém uma pasta para cada PDF enviado, "
+                "com os comprovantes e as páginas não identificadas."
+            )
 
             st.download_button(
-                label="📥 Baixar ZIP com os PDFs separados",
-                data=resultado["zip"],
+                label="📥 BAIXAR TODOS OS RESULTADOS EM ZIP",
+                data=zip_final.getvalue(),
                 file_name="comprovantes_separados.zip",
                 mime="application/zip",
                 type="primary",
@@ -456,7 +623,24 @@ if arquivo:
         except Exception as erro:
 
             st.error(
-                f"Erro ao processar o PDF: {erro}"
+                f"Erro durante o processamento: {erro}"
             )
 
             st.exception(erro)
+
+else:
+
+    st.info(
+        "Selecione pelo menos um arquivo PDF para começar."
+    )
+
+
+# =========================================================
+# RODAPÉ
+# =========================================================
+
+st.divider()
+
+st.caption(
+    "Separador de Comprovantes | Processamento de PDFs"
+)
