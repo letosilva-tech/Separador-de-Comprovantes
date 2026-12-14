@@ -13,17 +13,17 @@ from pypdf import PdfReader, PdfWriter
 # ==========================================================
 
 st.set_page_config(
-    page_title="Separador de Comprovantes",
+    page_title="Separador de Comprovantes e Notas Fiscais",
     page_icon="📄",
     layout="wide"
 )
 
-st.title("📄 Separador de Comprovantes")
+st.title("📄 Separador de Comprovantes e Notas Fiscais")
 
 st.markdown(
     """
-    Sistema para separar automaticamente comprovantes bancários
-    de documentos PDF.
+    Sistema para separar automaticamente comprovantes bancários,
+    notas fiscais e outros documentos PDF.
 
     Você pode enviar um ou vários arquivos de uma só vez.
     """
@@ -55,7 +55,7 @@ def normalizar_texto(texto):
 
 
 # ==========================================================
-# REGRAS DE IDENTIFICAÇÃO DOS COMPROVANTES
+# REGRAS DE IDENTIFICAÇÃO
 # ==========================================================
 
 PADROES_COMPROVANTES = {
@@ -105,22 +105,63 @@ PADROES_COMPROVANTES = {
 }
 
 
-def identificar_comprovante(texto):
+PADROES_NOTAS_FISCAIS = {
+
+    "NF_E": [
+        r"\bDANFE\b",
+        r"\bNOTA\s+FISCAL\s+ELETRONICA\b",
+        r"\bNOTA\s+FISCAL\s+DE\s+PRODUTO\b",
+        r"\bNF[\s-]*E\b",
+        r"\bCHAVE\s+DE\s+ACESSO\b",
+        r"\bPROTOCOLO\s+DE\s+AUTORIZACAO\s+DE\s+USO\b",
+    ],
+
+    "NFS_E": [
+        r"\bNOTA\s+FISCAL\s+DE\s+SERVICOS?\b",
+        r"\bNOTA\s+FISCAL\s+DE\s+SERVICOS?\s+ELETRONICA\b",
+        r"\bNFS[\s-]*E\b",
+        r"\bDOCUMENTO\s+AUXILIAR\s+DA\s+NOTA\s+FISCAL\s+DE\s+SERVICOS?\b",
+        r"\bCODIGO\s+DE\s+VERIFICACAO\b",
+        r"\bVALOR\s+DOS\s+SERVICOS\b",
+    ],
+
+    "NOTA_FISCAL": [
+        r"\bNOTA\s+FISCAL\b",
+        r"\bDADOS\s+DA\s+NOTA\s+FISCAL\b",
+        r"\bEMISSAO\s+DA\s+NOTA\s+FISCAL\b",
+        r"\bNUMERO\s+DA\s+NOTA\s+FISCAL\b",
+    ],
+}
+
+
+# ==========================================================
+# IDENTIFICAÇÃO DOS DOCUMENTOS
+# ==========================================================
+
+def identificar_documento(texto):
 
     texto = normalizar_texto(texto)
 
     if not texto:
-        return None
+        return "OUTROS", None
 
+    # Primeiro verifica comprovantes
     for categoria, padroes in PADROES_COMPROVANTES.items():
 
         for padrao in padroes:
 
             if re.search(padrao, texto):
+                return "COMPROVANTES", categoria
 
-                return categoria
+    # Depois verifica notas fiscais
+    for categoria, padroes in PADROES_NOTAS_FISCAIS.items():
 
-    return None
+        for padrao in padroes:
+
+            if re.search(padrao, texto):
+                return "NOTAS_FISCAIS", categoria
+
+    return "OUTROS", None
 
 
 # ==========================================================
@@ -184,13 +225,17 @@ def processar_pdf(arquivo, usar_ocr=False):
         io.BytesIO(pdf_bytes)
     )
 
-    escritor_comprovantes = PdfWriter()
+    escritores = {
+        "COMPROVANTES": PdfWriter(),
+        "NOTAS_FISCAIS": PdfWriter(),
+        "OUTROS": PdfWriter()
+    }
 
-    escritor_sem_comprovantes = PdfWriter()
-
-    comprovantes = []
-
-    sem_comprovantes = []
+    resultados = {
+        "COMPROVANTES": [],
+        "NOTAS_FISCAIS": [],
+        "OUTROS": []
+    }
 
     diagnosticos = []
 
@@ -215,10 +260,10 @@ def processar_pdf(arquivo, usar_ocr=False):
             })
 
         # Identificação pelo texto extraído
-        categoria = identificar_comprovante(texto)
+        destino, categoria = identificar_documento(texto)
 
         # Se não identificar, tenta OCR
-        if not categoria and usar_ocr:
+        if destino == "OUTROS" and usar_ocr:
 
             texto_ocr, erro_ocr = extrair_texto_ocr(
                 pdf_bytes,
@@ -227,7 +272,7 @@ def processar_pdf(arquivo, usar_ocr=False):
 
             if texto_ocr:
 
-                categoria = identificar_comprovante(
+                destino, categoria = identificar_documento(
                     texto_ocr
                 )
 
@@ -239,60 +284,46 @@ def processar_pdf(arquivo, usar_ocr=False):
                     "Detalhe": erro_ocr
                 })
 
-        # Separar a página
-        if categoria:
+        # Adiciona a página na categoria correspondente
+        escritores[destino].add_page(pagina)
 
-            escritor_comprovantes.add_page(pagina)
+        resultados[destino].append({
 
-            comprovantes.append({
-                "Página": numero_pagina,
-                "Categoria": categoria
-            })
+            "Página": numero_pagina,
 
-        else:
+            "Categoria": categoria or "OUTROS",
 
-            escritor_sem_comprovantes.add_page(pagina)
+            "Texto extraído": (
+                normalizar_texto(texto)[:250]
+                if texto
+                else "Nenhum texto identificado"
+            )
 
-            sem_comprovantes.append({
-                "Página": numero_pagina,
-                "Texto extraído": (
-                    normalizar_texto(texto)[:250]
-                    if texto
-                    else "Nenhum texto identificado"
-                )
-            })
+        })
 
-    # Gerar PDF dos comprovantes
-    pdf_comprovantes = io.BytesIO()
+    # Gerar os PDFs separados
+    arquivos_pdf = {}
 
-    if comprovantes:
+    for categoria, escritor in escritores.items():
 
-        escritor_comprovantes.write(
-            pdf_comprovantes
-        )
+        buffer = io.BytesIO()
 
-    # Gerar PDF sem comprovantes
-    pdf_sem_comprovantes = io.BytesIO()
+        if resultados[categoria]:
 
-    if sem_comprovantes:
+            escritor.write(buffer)
 
-        escritor_sem_comprovantes.write(
-            pdf_sem_comprovantes
-        )
+        arquivos_pdf[categoria] = buffer.getvalue()
 
     return {
 
         "total": total_paginas,
 
-        "comprovantes": comprovantes,
-
-        "sem_comprovantes": sem_comprovantes,
+        "resultados": resultados,
 
         "diagnosticos": diagnosticos,
 
-        "pdf_comprovantes": pdf_comprovantes.getvalue(),
+        "arquivos_pdf": arquivos_pdf
 
-        "pdf_sem_comprovantes": pdf_sem_comprovantes.getvalue()
     }
 
 
@@ -339,8 +370,8 @@ usar_ocr = st.checkbox(
     "Ativar OCR para PDFs digitalizados",
     value=False,
     help=(
-        "Tenta reconhecer comprovantes em páginas "
-        "que não possuem texto extraível."
+        "Tenta reconhecer comprovantes e notas fiscais "
+        "em páginas que não possuem texto extraível."
     )
 )
 
@@ -363,7 +394,7 @@ if arquivos:
     )
 
     if st.button(
-        "🔍 SEPARAR COMPROVANTES",
+        "🔍 SEPARAR DOCUMENTOS",
         type="primary",
         use_container_width=True
     ):
@@ -374,7 +405,9 @@ if arquivos:
 
         total_comprovantes = 0
 
-        total_sem = 0
+        total_notas = 0
+
+        total_outros = 0
 
         resumo = []
 
@@ -396,16 +429,17 @@ if arquivos:
                 zipfile.ZIP_DEFLATED
             ) as zipf:
 
-                # Criar somente duas pastas principais
-                zipf.writestr(
-                    "COMPROVANTES/",
-                    ""
-                )
+                # Criar as três pastas principais
+                for pasta in [
+                    "COMPROVANTES",
+                    "NOTAS_FISCAIS",
+                    "OUTROS"
+                ]:
 
-                zipf.writestr(
-                    "SEM_COMPROVANTES/",
-                    ""
-                )
+                    zipf.writestr(
+                        f"{pasta}/",
+                        ""
+                    )
 
                 for indice, arquivo in enumerate(arquivos):
 
@@ -442,35 +476,41 @@ if arquivos:
                             nome_saida.lower()
                         )
 
-                        # Guardar comprovantes
-                        if resultado["comprovantes"]:
-
-                            zipf.writestr(
-                                f"COMPROVANTES/{nome_saida}.pdf",
-                                resultado["pdf_comprovantes"]
-                            )
-
-                        # Guardar páginas sem comprovantes
-                        if resultado["sem_comprovantes"]:
-
-                            zipf.writestr(
-                                f"SEM_COMPROVANTES/{nome_saida}.pdf",
-                                resultado["pdf_sem_comprovantes"]
-                            )
-
+                        # Quantidades por categoria
                         qtd_comprovantes = len(
-                            resultado["comprovantes"]
+                            resultado["resultados"]["COMPROVANTES"]
                         )
 
-                        qtd_sem = len(
-                            resultado["sem_comprovantes"]
+                        qtd_notas = len(
+                            resultado["resultados"]["NOTAS_FISCAIS"]
                         )
 
+                        qtd_outros = len(
+                            resultado["resultados"]["OUTROS"]
+                        )
+
+                        # Salvar PDFs nas respectivas pastas
+                        for pasta in [
+                            "COMPROVANTES",
+                            "NOTAS_FISCAIS",
+                            "OUTROS"
+                        ]:
+
+                            if resultado["resultados"][pasta]:
+
+                                zipf.writestr(
+                                    f"{pasta}/{nome_saida}.pdf",
+                                    resultado["arquivos_pdf"][pasta]
+                                )
+
+                        # Atualizar indicadores
                         total_paginas += resultado["total"]
 
                         total_comprovantes += qtd_comprovantes
 
-                        total_sem += qtd_sem
+                        total_notas += qtd_notas
+
+                        total_outros += qtd_outros
 
                         # Resumo individual
                         resumo.append({
@@ -481,39 +521,34 @@ if arquivos:
 
                             "Comprovantes": qtd_comprovantes,
 
-                            "Sem comprovantes": qtd_sem
+                            "Notas fiscais": qtd_notas,
+
+                            "Outros": qtd_outros
 
                         })
 
-                        # Detalhes dos comprovantes
-                        for item in resultado["comprovantes"]:
+                        # Detalhamento das páginas
+                        for pasta, itens in resultado["resultados"].items():
 
-                            detalhes.append({
+                            for item in itens:
 
-                                "Arquivo": arquivo.name,
+                                detalhes.append({
 
-                                "Página": item["Página"],
+                                    "Arquivo": arquivo.name,
 
-                                "Categoria": item["Categoria"],
+                                    "Página": item["Página"],
 
-                                "Resultado": "Identificado"
+                                    "Tipo": pasta,
 
-                            })
+                                    "Categoria": item["Categoria"],
 
-                        # Detalhes das páginas não identificadas
-                        for item in resultado["sem_comprovantes"]:
+                                    "Resultado": (
+                                        "Identificado"
+                                        if pasta != "OUTROS"
+                                        else "Não identificado"
+                                    )
 
-                            detalhes.append({
-
-                                "Arquivo": arquivo.name,
-
-                                "Página": item["Página"],
-
-                                "Categoria": "-",
-
-                                "Resultado": "Não identificado"
-
-                            })
+                                })
 
                         # Diagnósticos
                         for item in resultado["diagnosticos"]:
@@ -558,7 +593,7 @@ if arquivos:
 
             st.subheader("📊 Resultado geral")
 
-            col1, col2, col3, col4 = st.columns(4)
+            col1, col2, col3, col4, col5 = st.columns(5)
 
             col1.metric(
                 "Arquivos selecionados",
@@ -576,8 +611,13 @@ if arquivos:
             )
 
             col4.metric(
-                "Sem comprovantes",
-                total_sem
+                "Notas fiscais",
+                total_notas
+            )
+
+            col5.metric(
+                "Outros",
+                total_outros
             )
 
             # ==================================================
@@ -639,15 +679,16 @@ if arquivos:
             st.subheader("📦 Download dos resultados")
 
             st.write(
-                "Todos os arquivos estão organizados em duas "
-                "pastas gerais. Os nomes originais são preservados, "
-                "com sufixos apenas quando existem nomes repetidos."
+                "Os documentos foram separados em três pastas: "
+                "COMPROVANTES, NOTAS_FISCAIS e OUTROS. "
+                "Os nomes originais são preservados, com sufixos "
+                "apenas quando existem nomes repetidos."
             )
 
             st.download_button(
                 label="📥 BAIXAR ZIP COM TODOS OS RESULTADOS",
                 data=zip_final.getvalue(),
-                file_name="comprovantes_separados.zip",
+                file_name="documentos_separados.zip",
                 mime="application/zip",
                 type="primary",
                 use_container_width=True
@@ -675,5 +716,6 @@ else:
 st.divider()
 
 st.caption(
-    "Separador de Comprovantes | Processamento de PDFs"
+    "Separador de Comprovantes, Notas Fiscais e Outros | "
+    "Processamento de PDFs"
 )
