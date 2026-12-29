@@ -7,6 +7,11 @@ import unicodedata
 import streamlit as st
 from pypdf import PdfReader, PdfWriter
 
+# ==========================================================
+# CONFIGURAÇÃO DO LIMITE DE UPLOAD
+# ==========================================================
+
+st.set_option("server.maxUploadSize", 5000)
 
 # ==========================================================
 # CONFIGURAÇÃO DA APLICAÇÃO
