@@ -720,7 +720,4 @@ st.caption(
     "Processamento de PDFs"
 )
 
-st.divider()
-
-st.caption("Carimbador de PDF | Processamento de documentos")
 st.markdown("**Desenvolvido por Leto Milton**")
