@@ -716,7 +716,7 @@ else:
 st.divider()
 
 st.caption(
-    "Separador de Comprovantes, Notas Fiscais e Outros | "
+    "Separador de Comprovantes e Notas Fiscais | "
     "Processamento de PDFs"
 )
 
